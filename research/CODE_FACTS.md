@@ -293,3 +293,202 @@ and concatenate offline.
        includes model construction, no explicit synchronize before reading)
 This measurement is NOT comparable to later T=4 or VisDrone runs unless the
 identical protocol is used.
+
+---
+
+## 10. COCO reproduction gate: PASSED
+
+### RUNTIME FACT
+Config: torch 2.0.0+cu117, A5000, batch=16, imgsz=640, FP32, eval,
+COCO val2017 (5000 images), weights = official 23M best.pt.
+
+| metric | checkpoint's own train_metrics | our reproduction | delta |
+|---|---:|---:|---:|
+| mAP50 (Ultralytics) | 0.62189 | 0.62198 | +0.00009 |
+| mAP50-95 (Ultralytics) | 0.45332 | 0.45377 | +0.00045 |
+
+Pre-registered tolerance was +/- 0.005 on both. Both pass.
+Fitness cross-check: 0.1*0.62198 + 0.9*0.45377 = 0.47059 vs stored 0.47018.
+
+CONSEQUENCE: environment, dependency versions, checkpoint loading, data
+pipeline and evaluation protocol are all verified correct. Any future
+deviation from this baseline is attributable to our changes.
+
+Inference speed: 15.6 ms/image (batch 16, 640px, FP32).
+
+## 11. Checkpoint provenance (supersedes section 8's reproduction target)
+
+### SOURCE FACT (from the checkpoint's own metadata)
+    train_args.model  = /lxh/yolo/yolov8_coco/runs/135_cocoyolo_300ep_lr001_allconv_jia15block/weights/best.pt
+    train_args.epochs = 100
+    train_args.device = [0, 1]
+    train_args.batch  = 40
+    date              = 2024-10-13
+    epoch             = -1        (stripped)
+    best_fitness      = None      (stripped)
+    train_results     = 94 epoch entries, last == train_metrics
+
+The train_args.model path matches the save_dir in logs_23M/args.yaml
+(135_cocoyolo_300ep_lr001_allconv_jia15block).
+
+### DERIVED FACT
+The released checkpoint is NOT the product of the 300-epoch run we have logs
+for. It is a SECOND training run of 100 planned epochs, initialised from the
+first run's best.pt, on 2 GPUs instead of 4. It stopped improving at epoch 94.
+No log exists for this second run.
+
+| source | mAP50 | mAP50-95 | rounds to |
+|---|---:|---:|---|
+| paper Table 1 | - | - | 62.3 / 45.5 |
+| run 1, epoch 291 | 0.62344 | 0.45505 | 62.3 / 45.5 |
+| run 1, epoch 300 (last) | 0.62171 | 0.45426 | 62.2 / 45.4 |
+| released ckpt (run 2, ep 94) | 0.62189 | 0.45332 | 62.2 / 45.3 |
+
+### REASONABLE INFERENCE
+The paper's 62.3 / 45.5 corresponds to run 1 epoch 291, measured with the
+Ultralytics internal metric. The RELEASED WEIGHTS DO NOT REPRODUCE THE PAPER
+NUMBER; they land 0.15 / 0.17 points lower. This is not an accusation of
+misreporting, the gap is small, but it fixes our reproduction target:
+compare against 0.62189 / 0.45332, NOT against the paper.
+
+### SOURCE FACT
+The checkpoint contains an 'ema' key. attempt_load_one_weight loads EMA
+weights in preference to 'model'. Same applies to checkpoints we produce.
+
+## 12. Dual evaluation protocol (MANDATORY)
+
+### RUNTIME FACT
+Same predictions, two metrics:
+
+| | mAP50 | mAP50-95 |
+|---|---:|---:|
+| Ultralytics internal | 0.62198 | 0.45377 |
+| pycocotools | 0.6269 | 0.4559 |
+
+pycocotools is systematically higher (101-point interpolation).
+
+### PROTOCOL
+- Comparing against the paper or the checkpoint: use ULTRALYTICS internal.
+- Any AP_S / AP_M / AP_L / AP75 analysis: use PYCOCOTOOLS.
+  Ultralytics internal metrics DO NOT provide size-stratified AP.
+- Every reported number must carry its metric source.
+- NEVER place the two in the same table.
+
+### DEPENDENCY
+pycocotools>=2.0.6 is REQUIRED, not optional. AP_S is the core metric of this
+project and is unavailable without it. Note that Ultralytics reports its
+absence as "AutoUpdate skipped (offline)", which is misleading: the machine
+is online.
+
+## 13. Baseline model measurements
+
+### RUNTIME FACT
+| | layers | params | GFLOPs |
+|---|---:|---:|---:|
+| YOLOv8s (ANN) | 225 | 11,166,560 | 28.8 |
+| SpikeYOLO-s (SNN) | 621 | 23,153,024 | 136.9 |
+| ratio | 2.76x | 2.07x | 4.75x |
+
+GFLOPs is a dense MAC count from thop at T=1. It does NOT reflect spike
+sparsity and must NOT be used to support any energy claim.
+
+YOLOv8s loads as ultralytics.nn.modules.head.Detect with zero Spike/MS_
+modules present, confirming a clean official architecture (see section 15).
+
+### RUNTIME FACT: size-stratified AP (pycocotools, COCO val2017)
+| band | model | AP@.50:.95 | AP@0.50 | AP@0.75 | AP75/AP50 |
+|---|---|---:|---:|---:|---:|
+| all | SNN | 0.4559 | 0.6269 | 0.4954 | 0.7903 |
+| all | ANN | 0.4498 | 0.6180 | 0.4868 | 0.7878 |
+| small | SNN | 0.2531 | 0.4193 | 0.2614 | 0.6236 |
+| small | ANN | 0.2601 | 0.4172 | 0.2708 | 0.6491 |
+| medium | SNN | 0.5059 | 0.6947 | 0.5623 | 0.8094 |
+| medium | ANN | 0.4993 | 0.6849 | 0.5506 | 0.8039 |
+| large | SNN | 0.6134 | 0.7627 | 0.6656 | 0.8727 |
+| large | ANN | 0.6106 | 0.7566 | 0.6609 | 0.8736 |
+
+AR_S: SNN 0.444 vs ANN 0.439.
+
+This appears to be the first publicly recorded size-stratified AP for
+SpikeYOLO; no peer-reviewed SNN detector publishes AP_S/AP_M/AP_L.
+
+### OPEN HYPOTHESIS
+'small' is the only band where the SNN loses AP75 (-0.0094) and the only band
+with a clearly lower AP75/AP50 ratio (-0.0255), while its AP50 (+0.0021) and
+AR_S (+0.005) are slightly higher. Pattern suggests small objects are FOUND
+but LOCALIZED LESS PRECISELY.
+
+THREE CONFOUNDS, none resolved:
+1. Not an architecture-matched pair. SNN has 2.07x params, 4.75x GFLOPs,
+   different backbone (meta-SNN block vs C2f), different training recipe.
+2. Single run, no seeds. Effect sizes are 0.009 to 0.026.
+3. The backbone also differs, so the deficit may originate before the head.
+
+The paper's matched ANN twin (65.0 / 48.1) has NO PUBLIC WEIGHTS. Obtaining
+or retraining it is the only route to a clean comparison. HIGH PRIORITY TODO.
+
+## 14. At T=1 the temporal aggregation is the identity
+
+### DERIVED FACT
+x[i] has shape (T, B, C, H, W). At T=1, mean(0) is a squeeze: values unchanged.
+In the geometric pooling form:
+
+    p_k proportional to (prod_{t=1}^{1} p_{t,k})^(1/1) = p_{1,k}
+
+CONSEQUENCE: on the released T=1 checkpoint there is NO temporal aggregation
+at all. The geometric opinion pool and any veto hypothesis are VACUOUS here
+and predict nothing. The localization gap observed in section 13 therefore
+CANNOT be attributed to temporal pooling and must have another cause.
+
+CONSEQUENCE for Gate-0: a T=4 model MUST be trained. The only cheap option is
+a post-hoc T=4 probe using T=1 weights, which is ONE-SIDED because the BN
+running statistics were estimated at T=1 (see section 7).
+
+### OPEN HYPOTHESIS (cheaper, testable at T=1)
+SpikeDetect's cv2/cv3 are SpikeConv (containing MultiSpike4 quantisation),
+whereas Detect's are analog Conv. DFL logits in the SNN are therefore computed
+from quantised features by quantised convolutions. Boundary imprecision may
+follow directly from quantisation with no temporal dimension involved. This
+would be testable on the existing checkpoint.
+
+## 15. Two detection heads, and the dead 5D branch
+
+### SOURCE FACT
+Diff against official ultralytics v8.0.197 source:
+
+    block.py        identical
+    conv.py         identical
+    transformer.py  identical
+    head.py         differs: 4 blank lines, plus 5 added lines in Detect.forward
+
+The 5 added lines (head.py, after `shape = x[0].shape`):
+
+```python
+if len(shape) == 5:
+    for i in range(self.nl):
+        x[i] = x[i].mean(0)
+    shape = x[0].shape
+```
+
+### DERIVED FACT: this branch is DEAD CODE
+All four SNN configs use SpikeDetect, not Detect:
+    snn_yolov8.yaml:49, ems_yolov8.yaml:47,
+    snn_align_yolov8.yaml:51, snn_c2f_yolov8.yaml:44
+No shipped config sends a 5D tensor into Detect, so len(shape)==5 is never
+true. Second instance of dead code after SpikeDFL.self.lif.
+
+### CONSEQUENCE: loading official checkpoints inside this fork
+Ultralytics .pt files are pickled model objects; unpickling resolves class
+paths against the INSTALLED package, which here is the fork. Any official
+checkpoint therefore executes FORK code. Verified safe for YOLOv8s because
+block.py/conv.py/transformer.py are byte-identical to upstream and the only
+head.py change is unreachable at 4D. Re-verify after any upstream merge.
+
+### NOTE on the two aggregation positions
+Detect (dead branch) averages FEATURES before cv2/cv3.
+SpikeDetect averages LOGITS after cv2/cv3.
+These are opposite positions, but swapping heads changes TWO variables at
+once (aggregation position AND whether the head is quantised), since Detect
+uses analog Conv and SpikeDetect uses SpikeConv. A clean single-variable
+ablation would require building a third variant: spiking cv2/cv3 with
+pre-aggregation. Which design came first, and why one was abandoned, UNKNOWN.
