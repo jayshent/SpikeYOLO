@@ -93,6 +93,12 @@ class HeadLogitCapture:
     def _mk(self, store, idx):
         def hook(_module, _inp, out):
             t = out.detach()
+            # ANN Detect uses analog Conv and emits 4D (B,C,H,W). Promote to a
+            # degenerate T=1 axis so downstream code is shape-agnostic. This is
+            # exactly what T=1 means for SpikeDetect, where mean(0) is the
+            # identity, so the two paths become directly comparable.
+            if t.ndim == 4:
+                t = t.unsqueeze(0)
             store[idx] = t.cpu() if self.keep_on_cpu else t
         return hook
 
